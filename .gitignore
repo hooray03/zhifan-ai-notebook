@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.log
+data/
+test-results/
+playwright-report/
+eval/results/
+*.zip
