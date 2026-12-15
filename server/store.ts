@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { protectFeedback } from "./arithmetic-check.js";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -31,6 +32,11 @@ export class Store {
         id TEXT PRIMARY KEY, topic TEXT NOT NULL, mistake_id TEXT NOT NULL REFERENCES mistakes(id),
         exercise_id TEXT NOT NULL, payload TEXT NOT NULL, result TEXT
       );
+      CREATE TABLE IF NOT EXISTS hidden_samples (id TEXT PRIMARY KEY REFERENCES mistakes(id));
+      CREATE VIEW IF NOT EXISTS visible_mistakes AS
+        SELECT rowid AS seq, * FROM mistakes WHERE id NOT IN (SELECT id FROM hidden_samples);
+      CREATE VIEW IF NOT EXISTS visible_practices AS
+        SELECT rowid AS seq, * FROM practices WHERE mistake_id NOT IN (SELECT id FROM hidden_samples);
       CREATE UNIQUE INDEX IF NOT EXISTS one_active_practice ON practices ((1)) WHERE result IS NULL;
       CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, kind TEXT NOT NULL, entity_id TEXT NOT NULL, created_at TEXT NOT NULL);
     `);
@@ -53,15 +59,15 @@ export class Store {
   }
   all(): Mistake[] {
     const rows = this.db
-      .prepare("SELECT payload FROM mistakes ORDER BY rowid DESC")
+      .prepare("SELECT payload FROM visible_mistakes ORDER BY seq DESC")
       .all() as unknown as { payload: string }[];
-    return rows.map((row) => JSON.parse(row.payload));
+    return rows.map((row) => protectFeedback(JSON.parse(row.payload)));
   }
   get(id: string): Mistake | undefined {
     const row = this.db
-      .prepare("SELECT payload FROM mistakes WHERE id=?")
+      .prepare("SELECT payload FROM visible_mistakes WHERE id=?")
       .get(id) as { payload: string } | undefined;
-    return row && JSON.parse(row.payload);
+    return row && protectFeedback(JSON.parse(row.payload));
   }
   insert(mistake: Mistake) {
     this.db
@@ -76,7 +82,7 @@ export class Store {
   }
   practice(id: string): PracticeRow | undefined {
     return this.db
-      .prepare("SELECT * FROM practices WHERE id=?")
+      .prepare("SELECT * FROM visible_practices WHERE id=?")
       .get(id) as unknown as PracticeRow | undefined;
   }
   practiceView(row: PracticeRow): Practice {
@@ -96,7 +102,7 @@ export class Store {
     const mistakes = this.all();
     const rows = this.db
       .prepare(
-        "SELECT * FROM practices WHERE result IS NOT NULL ORDER BY rowid",
+        "SELECT * FROM visible_practices WHERE result IS NOT NULL ORDER BY seq",
       )
       .all() as unknown as PracticeRow[];
     const reviewed = new Set(rows.map((row) => row.mistake_id)).size;
@@ -128,6 +134,7 @@ export class Store {
             ]),
           ),
           attempts: results.length,
+          recent: results.slice(-3).map((r) => r.correct),
           correct: results.filter((r) => r.correct).length,
           streak: last?.streak ?? 0,
           nextReviewAt: last?.nextReviewAt ?? null,
@@ -142,6 +149,9 @@ export class Store {
         pending: mistakes.filter((m) => !m.confirmed).length,
         aiAnalyzed,
         aiCoverage: custom.length ? aiAnalyzed / custom.length : null,
+        samplesHidden: !!this.db
+          .prepare("SELECT 1 FROM hidden_samples LIMIT 1")
+          .get(),
         sampleCount: mistakes.filter((m) => m.source === "sample").length,
       },
       aiEnabled,

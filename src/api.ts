@@ -1,9 +1,11 @@
+const apiRoot = "/api";
+
 export async function api<T>(
   path: string,
   method = "GET",
   body?: unknown,
 ): Promise<T> {
-  const response = await fetch(`/api${path}`, {
+  const response = await fetch(`${apiRoot}${path}`, {
     method,
     headers:
       method === "GET" ? undefined : { "Content-Type": "application/json" },

@@ -5,7 +5,7 @@ export const topics = {
     order: 1,
   },
   transposition: {
-    label: "移项与符号",
+    label: "移项",
     note: "换到等号另一边，符号怎么变？",
     order: 2,
   },
@@ -13,10 +13,10 @@ export const topics = {
   denominator: { label: "去分母", note: "每一项都要乘最小公倍数", order: 4 },
 } as const;
 export const causes = {
-  concept: "规则理解待巩固",
-  procedure: "步骤使用不完整",
-  arithmetic: "计算或符号偏差",
-  uncertain: "证据不足，暂不归因",
+  concept: "规则用错",
+  procedure: "漏项或漏步骤",
+  arithmetic: "算错或写错符号",
+  uncertain: "暂不确定",
 } as const;
 export type Topic = keyof typeof topics;
 export type Cause = keyof typeof causes;
@@ -34,7 +34,7 @@ export interface Mistake {
   sampleId: string | null;
   source: "sample" | "manual";
   diagnosis: Diagnosis | null;
-  analysisSource: "curated" | "model" | null;
+  analysisSource: "curated" | "model" | "local" | null;
   analysisMs: number | null;
   analysisError: string | null;
   topic: Topic | null;
@@ -48,12 +48,14 @@ export interface TopicSummary {
   count: number;
   causes: Partial<Record<Cause, number>>;
   attempts: number;
+  recent: boolean[];
   correct: number;
   streak: number;
   nextReviewAt: string | null;
   lastCorrect: boolean | null;
 }
 export interface Practice {
+  checkpointPrompt?: string;
   id: string;
   topic: Topic;
   question: string;
@@ -63,6 +65,12 @@ export interface Practice {
   result: PracticeResult | null;
 }
 export interface PracticeResult {
+  checkpoint?: {
+    submitted: string;
+    answer: string;
+    correct: boolean;
+    finalCorrect: boolean;
+  };
   correct: boolean;
   answer: string;
   explanation: string;
@@ -81,6 +89,7 @@ export interface Snapshot {
     pending: number;
     aiAnalyzed: number;
     aiCoverage: number | null;
+    samplesHidden: boolean;
     sampleCount: number;
   };
   aiEnabled: boolean;

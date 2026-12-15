@@ -13,6 +13,7 @@
     "test": "tsx --test tests/*.test.ts",
     "test:e2e": "playwright test",
     "eval:ai": "tsx scripts/evaluate-ai.ts",
+    "eval:check": "tsx scripts/evaluate-ai.ts --check-only",
     "verify": "npm run test && npm run build"
   },
   "dependencies": {

@@ -16,6 +16,24 @@ import {
 } from "../shared/domain";
 import { api } from "./api";
 
+function Recent({ values }: { values: boolean[] }) {
+  if (!values.length) return null;
+  return (
+    <span className="recent">
+      最近 {values.length} 次
+      {values.map((value, i) => (
+        <i
+          key={i}
+          className={value ? "right" : "wrong"}
+          aria-label={value ? "答对" : "答错"}
+        >
+          {value ? "✓" : "×"}
+        </i>
+      ))}
+    </span>
+  );
+}
+
 const percentage = (value: number | null) =>
   value === null ? "暂无" : `${Math.round(value * 100)}%`;
 const dateLabel = (value: string) =>
@@ -102,6 +120,21 @@ export default function App() {
     }
   }
   const selected = data?.mistakes.find((m) => m.id === selectedId);
+  const detailRef = useRef<HTMLDivElement>(null);
+  function navigate(next: typeof view) {
+    setView(next);
+    setTopic(null);
+    setSelectedId(null);
+    setNotice("");
+    window.scrollTo(0, 0);
+  }
+  function showOverview() {
+    navigate("overview");
+  }
+  useEffect(() => {
+    if (selectedId && window.matchMedia("(max-width: 800px)").matches)
+      detailRef.current?.scrollIntoView({ block: "start" });
+  }, [selectedId]);
   const sortedTopics = [...(data?.topics || [])].sort(
     (a, b) =>
       b.count - a.count || topics[a.topic].order - topics[b.topic].order,
@@ -113,19 +146,33 @@ export default function App() {
         ? m.confirmed && m.topic === topic
         : true,
   );
+  const showList = view !== "overview" && !!data?.metrics.total;
   const repeated = sortedTopics.filter((t) => t.count >= 2).length;
 
   async function importSamples() {
     await action("导入样例", async () => {
       const snapshot = await api<Snapshot>("/samples/import", "POST", {});
       setData(snapshot);
-      setView("pending");
-      setTopic(null);
-      setSelectedId(
-        snapshot.mistakes.find((m) => m.sampleId === "sign-a")?.id || null,
-      );
+      showOverview();
       setNotice(
-        "已导入 6 道标注样例。样例建议不是实时 AI 输出，请逐条确认或修改。重复导入不会增加记录。",
+        data?.metrics.samplesHidden
+          ? "已恢复示例及之前的分类和练习记录。"
+          : "已补齐 20 道示例，未调用 AI，也没有导入模拟成绩。",
+      );
+    });
+  }
+  function hideSamples() {
+    if (
+      !window.confirm(
+        "只看自己的错题？示例及关联作答将暂时退出统计和导出，可随时恢复。",
+      )
+    )
+      return;
+    return action("隐藏示例", async () => {
+      setData(await api<Snapshot>("/samples", "DELETE", { confirm: true }));
+      showOverview();
+      setNotice(
+        "示例已隐藏，个人记录已保留。点击「恢复示例」可找回之前的进度。",
       );
     });
   }
@@ -147,9 +194,7 @@ export default function App() {
       setView("pending");
       setTopic(null);
       setShowAdd(false);
-      setNotice(
-        "题目已保存。你可以人工归类；配置模型后，也可以单独授权 AI 分析。",
-      );
+      setNotice("");
     } catch (err) {
       setAddError(err instanceof Error ? err.message : "保存失败，请重试。");
     } finally {
@@ -157,22 +202,23 @@ export default function App() {
     }
   }
   function chooseTopic(value: Topic) {
+    navigate("all");
     setTopic(value);
-    setView("overview");
-    setSelectedId(null);
   }
-  async function startPractice(value: Topic) {
-    await action("准备复习", async () => {
-      const result = await api<Practice>("/practices", "POST", {
-        topic: value,
-      });
-      setPractice(result);
-      setAnswer("");
-      setPracticeError("");
-      await refresh();
+  async function openPractice(value: Topic, mistakeId?: string) {
+    const result = await api<Practice>("/practices", "POST", {
+      topic: value,
+      mistakeId,
     });
+    setPractice(result);
+    setAnswer("");
+    setPracticeError("");
+    await refresh();
   }
-  async function submitAnswer(event: FormEvent) {
+  function startPractice(value: Topic, mistakeId?: string) {
+    return action("准备复习", () => openPractice(value, mistakeId));
+  }
+  async function submitAnswer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!practice || busy) return;
     setPracticeError("");
@@ -181,7 +227,12 @@ export default function App() {
       const result = await api<Practice>(
         `/practices/${practice.id}/answer`,
         "POST",
-        { answer },
+        {
+          answer,
+          checkpoint: practice.checkpointPrompt
+            ? new FormData(event.currentTarget).get("checkpoint")
+            : undefined,
+        },
       );
       setPractice(result);
       await refresh();
@@ -194,6 +245,7 @@ export default function App() {
     }
   }
 
+  const currentTopic = data?.topics.find((t) => t.topic === practice?.topic);
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -203,84 +255,93 @@ export default function App() {
             知返<small>把错题，变成下一步。</small>
           </span>
         </a>
-        <div className="workspace-label">我的学习工作台</div>
+        <div className="workspace-label">初中数学 · 一元一次方程</div>
         <nav aria-label="主导航">
-          <button
-            className={view === "overview" ? "nav-item active" : "nav-item"}
-            onClick={() => {
-              setView("overview");
-              setTopic(null);
-              setSelectedId(null);
-            }}
-          >
-            <span>◫</span>知识点概览
-          </button>
-          <button
-            className={view === "all" ? "nav-item active" : "nav-item"}
-            onClick={() => {
-              setView("all");
-              setTopic(null);
-              setSelectedId(null);
-            }}
-          >
-            <span>≡</span>全部错题<b>{data?.metrics.total || 0}</b>
-          </button>
-          <button
-            className={view === "pending" ? "nav-item active" : "nav-item"}
-            onClick={() => {
-              setView("pending");
-              setTopic(null);
-              setSelectedId(null);
-            }}
-          >
-            <span>◎</span>待确认归类<b>{data?.metrics.pending || 0}</b>
-          </button>
+          {(["overview", "all", "pending"] as const).map((key, i) => (
+            <button
+              key={key}
+              className={view === key ? "nav-item active" : "nav-item"}
+              aria-current={view === key ? "page" : undefined}
+              onClick={() => navigate(key)}
+            >
+              <span aria-hidden="true">{["◫", "≡", "◎"][i]}</span>
+              {["知识点概览", "全部错题", "待确认"][i]}
+              {key !== "overview" && (
+                <b>
+                  {(key === "all"
+                    ? data?.metrics.total
+                    : data?.metrics.pending) ?? 0}
+                </b>
+              )}
+            </button>
+          ))}
         </nav>
-        <div className="scope-card">
-          <span className="eyebrow">这一版，先做好一件事</span>
-          <h3>一元一次方程</h3>
-          <p>
-            找出反复卡住的步骤，
-            <br />
-            自己决定从哪里重新开始。
-          </p>
-          <div className="mini-line" />
-        </div>
         <div className="sidebar-bottom">
           <span className={`status-dot ${data?.aiEnabled ? "online" : ""}`} />
           <span>
-            {data?.aiEnabled
-              ? "模型已配置 · 需实际验证"
-              : "离线验证 · 非实时 AI"}
+            {data?.aiEnabled ? "AI 已配置 · 逐题授权" : "离线模式 · 手动归类"}
           </span>
-          <small>本机单用户版本 · v0.1</small>
         </div>
       </aside>
 
       <main id="main">
         <header className="topbar">
-          <span>学习 / 错题本</span>
+          <span>我的错题本</span>
           <div>
+            {!!data?.metrics.total && (
+              <>
+                {data.metrics.sampleCount < 20 && (
+                  <button
+                    className="text-button"
+                    disabled={!!busy}
+                    onClick={importSamples}
+                  >
+                    {data.metrics.samplesHidden
+                      ? "恢复示例"
+                      : data.metrics.sampleCount
+                        ? "补齐示例"
+                        : "导入示例"}
+                  </button>
+                )}
+                {data.metrics.sampleCount > 0 && (
+                  <button
+                    className="text-button"
+                    disabled={!!busy}
+                    onClick={hideSamples}
+                  >
+                    隐藏示例
+                  </button>
+                )}
+              </>
+            )}
             <a href="/api/export" download>
               导出记录
             </a>
-            <span className="avatar">我</span>
           </div>
         </header>
         <div className="main-content">
           <section className="page-heading">
             <div>
-              <span className="eyebrow">
-                LESS COLLECTING, MORE UNDERSTANDING
-              </span>
               <h1>
-                {view === "pending"
-                  ? "先核对，再归纳。"
-                  : view === "all"
-                    ? "每道错题，都有下一步。"
-                    : "不是再做一遍，是弄懂一点。"}
+                {view === "overview"
+                  ? "知识点概览"
+                  : view === "pending"
+                    ? "待确认"
+                    : topic
+                      ? topics[topic].label + " · 错题"
+                      : "全部错题"}
               </h1>
-              <p>先看哪些知识点反复出错，再选择今天想练的那一个。</p>
+              {view === "overview" && !!data?.metrics.confirmed && (
+                <p>
+                  已归类 {data.metrics.confirmed} 道 · {repeated}{" "}
+                  个知识点反复出错 · 已复练 {data.metrics.reviewed} 道
+                </p>
+              )}
+              {topic && (
+                <button className="text-button" onClick={() => setTopic(null)}>
+                  查看全部错题
+                </button>
+              )}
             </div>
             <button
               className="button primary"
@@ -329,41 +390,6 @@ export default function App() {
             </section>
           ) : (
             <>
-              <section className="stats" aria-label="本地数据统计">
-                <div>
-                  <span>已保存错题</span>
-                  <strong>
-                    {data.metrics.total}
-                    <small> 道</small>
-                  </strong>
-                  <p>含 {data.metrics.sampleCount} 道演示样例</p>
-                </div>
-                <div>
-                  <span>反复出错的知识点</span>
-                  <strong>
-                    {repeated}
-                    <small> 个</small>
-                  </strong>
-                  <p>至少 2 道已确认错题</p>
-                </div>
-                <div>
-                  <span>已完成针对性复习</span>
-                  <strong>
-                    {data.metrics.reviewed}
-                    <small> 道关联错题</small>
-                  </strong>
-                  <p>按关联错题去重，不按点击计数</p>
-                </div>
-                <div>
-                  <span>本地题目复练比例</span>
-                  <strong>{percentage(data.metrics.reviewRate)}</strong>
-                  <p>
-                    {data.metrics.reviewed} / {data.metrics.total}
-                    ，不是线上业务效果
-                  </p>
-                </div>
-              </section>
-
               {data.activePractice && (
                 <div className="resume-bar">
                   <div>
@@ -383,95 +409,125 @@ export default function App() {
                 </div>
               )}
 
-              {view === "overview" && (
-                <>
-                  <div className="section-heading">
+              {view === "overview" &&
+                data.metrics.total > 0 &&
+                !data.metrics.confirmed && (
+                  <div className="resume-bar">
                     <div>
-                      <h2>
-                        从知识点，看见共性 <span className="tag">你来选择</span>
-                      </h2>
-                      <p>
-                        按已确认错题数排序。错题多不代表能力差，也可能只是练得更多。
-                      </p>
+                      <strong>还差一步就能开始练习</strong>
+                      <span>先核对一道题的知识点，错因不确定也可以保留。</span>
                     </div>
-                    {topic && (
+                    <button
+                      className="button"
+                      onClick={() => {
+                        setView("pending");
+                        setSelectedId(data.mistakes[0].id);
+                      }}
+                    >
+                      去核对
+                    </button>
+                  </div>
+                )}
+              {view === "overview" && data.metrics.confirmed > 0 && (
+                <>
+                  {data.metrics.sampleCount > 0 && (
+                    <p className="demo-info">
+                      含 {data.metrics.sampleCount}{" "}
+                      道示例。练习成绩仅来自你的实际作答，点击「隐藏示例」只看个人记录。
+                    </p>
+                  )}
+                  <div className="section-heading">
+                    <h2>今天想练什么？</h2>
+                    {data.metrics.pending > 0 && (
                       <button
                         className="text-button"
-                        onClick={() => setTopic(null)}
+                        onClick={() => navigate("pending")}
                       >
-                        清除筛选
+                        还有 {data.metrics.pending} 道待确认
                       </button>
                     )}
                   </div>
-                  <section className="topic-grid" aria-label="知识点概览">
-                    {sortedTopics.map((item, i) => (
-                      <article
-                        key={item.topic}
-                        className={`topic-card ${topic === item.topic ? "selected" : ""}`}
-                        style={{ animationDelay: `${i * 60}ms` }}
-                      >
-                        <div className="card-top">
-                          <span className="topic-number">
-                            0{topics[item.topic].order}
-                          </span>
-                          <span
-                            className={item.count >= 2 ? "tag warm" : "tag"}
-                          >
-                            {item.count >= 2
-                              ? "重复出现"
-                              : item.count
-                                ? "可以开始"
-                                : "暂无已确认错题"}
-                          </span>
-                        </div>
-                        <h3>
-                          <button
-                            className="title-button"
-                            onClick={() => chooseTopic(item.topic)}
-                          >
-                            {topics[item.topic].label}
-                          </button>
-                        </h3>
-                        <p>{topics[item.topic].note}</p>
-                        <div className="topic-count">
-                          <strong>{item.count}</strong>
-                          <span>道已确认错题</span>
-                          <div className="count-bars" aria-hidden="true">
-                            {[0, 1, 2, 3, 4, 5].map((n) => (
-                              <i
-                                key={n}
-                                className={n < item.count ? "filled" : ""}
-                              />
-                            ))}
-                          </div>
-                        </div>
-                        <div className="cause-line">
-                          {Object.entries(item.causes)
-                            .map(
-                              ([cause, count]) =>
-                                `${causes[cause as Cause]} ${count}`,
-                            )
-                            .join(" · ") || "先核对题干和解题步骤，再归类。"}
-                        </div>
-                        <div className="review-state">
-                          {item.attempts
-                            ? `已练 ${item.attempts} 次，答对 ${item.correct} 次`
-                            : "尚无复习证据，不判断掌握度"}
-                          {item.nextReviewAt && (
-                            <small>
-                              建议再练：{dateLabel(item.nextReviewAt)}（可提前）
-                            </small>
-                          )}
-                        </div>
-                        <button
-                          className="button topic-action"
-                          disabled={!!busy || !item.count}
-                          onClick={() => startPractice(item.topic)}
+                  <p className="plot-key">
+                    条长表示已归类错题数量，按题数从多到少排列。最近作答从左到右，最右是最新一次。
+                  </p>
+                  <section className="review-list" aria-label="知识点概览">
+                    {sortedTopics
+                      .filter((t) => t.count)
+                      .map((item, i) => (
+                        <article
+                          key={item.topic}
+                          className="topic-card review-line"
+                          style={{ animationDelay: i * 60 + "ms" }}
                         >
-                          练这个知识点 <span>↗</span>
-                        </button>
-                      </article>
-                    ))}
+                          <div>
+                            <div className="topic-title">
+                              <h3>
+                                <button
+                                  className="title-button"
+                                  onClick={() => chooseTopic(item.topic)}
+                                >
+                                  {topics[item.topic].label}
+                                </button>
+                              </h3>
+                              <button
+                                className={item.count >= 2 ? "tag warm" : "tag"}
+                                onClick={() => chooseTopic(item.topic)}
+                              >
+                                {item.count >= 2 ? "反复出现 · " : ""}
+                                {item.count} 道错题 ›
+                              </button>
+                            </div>
+                            <div className="volume-track" aria-hidden="true">
+                              <div
+                                style={{
+                                  width: percentage(
+                                    item.count / sortedTopics[0].count,
+                                  ),
+                                }}
+                              />
+                            </div>
+                            <p>
+                              {Object.entries(item.causes)
+                                .sort(([, a], [, b]) => b - a)
+                                .map(
+                                  ([key, n]) => causes[key as Cause] + " " + n,
+                                )
+                                .join(" · ")}
+                            </p>
+                          </div>
+                          <div className="progress-note">
+                            <Recent values={item.recent} />
+                            <strong>
+                              {!item.attempts
+                                ? "待复习"
+                                : item.streak === 0
+                                  ? "仍需巩固"
+                                  : item.streak === 1
+                                    ? "已答对一次"
+                                    : "待间隔复测"}
+                            </strong>
+                            {item.attempts > 0 && (
+                              <span>
+                                已练 {item.attempts} 次，答对 {item.correct} 次
+                              </span>
+                            )}
+                            {item.nextReviewAt && (
+                              <span>
+                                {Date.parse(item.nextReviewAt) <= Date.now()
+                                  ? "已到复习时间"
+                                  : "建议再练：" + dateLabel(item.nextReviewAt)}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            className="button primary topic-action"
+                            disabled={!!busy || !!data.activePractice}
+                            onClick={() => startPractice(item.topic)}
+                          >
+                            练这个知识点 ↗
+                          </button>
+                        </article>
+                      ))}
                   </section>
                 </>
               )}
@@ -485,158 +541,202 @@ export default function App() {
                     <b>重新理解，比重复收藏重要。</b>
                   </div>
                   <div>
-                    <span className="eyebrow">从一个具体错误开始</span>
-                    <h2>还没有错题？先走一遍完整流程。</h2>
+                    <span className="eyebrow">初中数学 · 一元一次方程</span>
+                    <h2>从反复出错的那一步开始练</h2>
                     <p>
-                      导入 6
-                      道教学样例，核对错因，再选一个知识点做一道练习。无需密钥。样例不会冒充真实
-                      AI 分析。
+                      {data.metrics.samplesHidden
+                        ? "示例已隐藏，之前的修改和作答都还在。可以恢复示例，或直接录入自己的题。"
+                        : "可以先录入自己的题，或导入 20 道示例看看错误分布。示例有预设分类，导入免费，可随时隐藏。"}
                     </p>
                     <button
                       className="button primary"
                       disabled={!!busy}
                       onClick={importSamples}
                     >
-                      导入演示样例
+                      {data.metrics.samplesHidden
+                        ? "恢复 20 道示例"
+                        : "导入 20 道示例"}
                     </button>
                   </div>
                 </section>
               )}
 
-              <section className="notebook-section">
-                <div className="section-heading">
-                  <div>
-                    <h2>
-                      {view === "pending"
-                        ? "这些归类，还需要你的判断"
-                        : topic
-                          ? topics[topic].label
-                          : "错题与归因"}{" "}
-                      <span className="count-label">{filtered.length}</span>
-                    </h2>
-                    <p>
-                      建议只是起点。你可以确认，也可以改成更符合实际的归类。
-                    </p>
-                  </div>
-                  {data.metrics.total > 0 && (
-                    <button
-                      className="text-button"
-                      disabled={!!busy}
-                      onClick={importSamples}
-                    >
-                      补充演示样例
-                    </button>
-                  )}
-                </div>
-                <div className="notebook-layout">
-                  <div className="mistake-list">
-                    {!filtered.length && (
-                      <div className="list-empty">
-                        这里暂时没有记录。
-                        {data.metrics.pending > 0
-                          ? "先去“待确认归类”核对题目。"
-                          : "可以录入一道新错题。"}
-                      </div>
-                    )}
-                    {filtered.map((item) => (
-                      <button
-                        key={item.id}
-                        className={`mistake-row ${selectedId === item.id ? "selected" : ""}`}
-                        onClick={() => setSelectedId(item.id)}
-                      >
-                        <span
-                          className={`record-mark ${item.confirmed ? "confirmed" : ""}`}
+              {showList && (
+                <section className="notebook-section">
+                  <div
+                    className={"notebook-layout" + (selected ? " reading" : "")}
+                  >
+                    <div className="mistake-list">
+                      {!filtered.length && (
+                        <div className="list-empty">
+                          这里暂时没有记录。
+                          {data.metrics.pending > 0
+                            ? "先去“待确认”核对题目。"
+                            : "可以录入一道新错题。"}
+                        </div>
+                      )}
+                      {filtered.map((item) => (
+                        <button
+                          key={item.id}
+                          className={`mistake-row ${selectedId === item.id ? "selected" : ""}`}
+                          onClick={() => setSelectedId(item.id)}
                         >
-                          {item.confirmed ? "✓" : "?"}
-                        </span>
-                        <span className="row-body">
-                          <strong>{item.problem}</strong>
-                          <small>
-                            {item.confirmed && item.topic
-                              ? `${topics[item.topic].label} · ${causes[item.cause!]}`
-                              : "待确认：不直接进入知识点统计"}
-                          </small>
-                          <span className="source-label">
-                            {item.source === "sample" ? "教学样例" : "自行录入"}{" "}
-                            ·{" "}
-                            {item.analysisSource === "model"
-                              ? "模型建议"
-                              : item.analysisSource === "curated"
-                                ? "预设标注，非实时 AI"
-                                : "尚无模型分析"}
+                          <span
+                            className={`record-mark ${item.confirmed ? "confirmed" : ""}`}
+                          >
+                            {item.confirmed ? "✓" : "?"}
                           </span>
-                        </span>
-                        <span>↗</span>
-                      </button>
-                    ))}
-                  </div>
-                  <div className="detail-panel">
-                    {selected ? (
-                      <MistakeDetail
-                        key={`${selected.id}-${selected.revision}`}
-                        item={selected}
-                        busy={!!busy}
-                        aiEnabled={data.aiEnabled}
-                        onConfirm={(value, cause) =>
-                          action("保存归类", async () => {
-                            await api(
-                              `/mistakes/${selected.id}/classification`,
-                              "PUT",
-                              {
-                                revision: selected.revision,
-                                topic: value,
-                                cause,
-                              },
-                            );
-                            await refresh();
-                            setNotice(
-                              "归类已保存。知识点统计已更新；你可以随时再次修改。",
-                            );
-                          })
-                        }
-                        onAnalyze={() =>
-                          action("AI 分析", async () => {
-                            try {
-                              await api(
-                                `/mistakes/${selected.id}/analyze`,
-                                "POST",
-                                { consent: true, revision: selected.revision },
-                              );
-                            } finally {
-                              await refresh();
+                          <span className="row-body">
+                            <strong>
+                              {item.source === "sample" && (
+                                <span className="tag">示例</span>
+                              )}{" "}
+                              {item.problem}
+                            </strong>
+                            <small>
+                              {item.confirmed && item.topic
+                                ? `${topics[item.topic].label} · ${causes[item.cause!]}`
+                                : item.diagnosis?.topic
+                                  ? topics[item.diagnosis.topic].label +
+                                    " · 待确认"
+                                  : "待补充归类"}
+                            </small>
+                          </span>
+                          <span>↗</span>
+                        </button>
+                      ))}
+                    </div>
+                    <div className="detail-panel" ref={detailRef}>
+                      {selected ? (
+                        <>
+                          <button
+                            className="text-button back-list"
+                            onClick={() => {
+                              setSelectedId(null);
+                              window.scrollTo(0, 0);
+                            }}
+                          >
+                            ‹ 返回列表
+                          </button>
+                          <MistakeDetail
+                            key={`${selected.id}-${selected.revision}`}
+                            item={selected}
+                            busy={!!busy}
+                            aiEnabled={data.aiEnabled}
+                            onRevise={(problem, work) =>
+                              action("更新题目", async () => {
+                                await api(
+                                  `/mistakes/${selected.id}/text`,
+                                  "PUT",
+                                  {
+                                    problem,
+                                    work,
+                                    revision: selected.revision,
+                                    textConfirmed: true,
+                                  },
+                                );
+                                await refresh();
+                                setNotice(
+                                  "已更新原记录，请依据新步骤重新归类。",
+                                );
+                              })
                             }
-                            setNotice(
-                              "模型给出了建议。请核对引用证据，并亲自确认归类。",
-                            );
-                          })
-                        }
-                      />
-                    ) : (
-                      <div className="detail-placeholder">
-                        <span>↖</span>
-                        <h3>选择一道错题</h3>
-                        <p>
-                          查看解题步骤和归因证据。
-                          <br />
-                          不急着给自己贴标签。
-                        </p>
-                      </div>
-                    )}
+                            canPractice={!data.activePractice}
+                            onPractice={(value) =>
+                              startPractice(value, selected.id)
+                            }
+                            onConfirm={(value, cause, practiceNow) =>
+                              action("保存归类", async () => {
+                                await api(
+                                  "/mistakes/" +
+                                    selected.id +
+                                    "/classification",
+                                  "PUT",
+                                  {
+                                    revision: selected.revision,
+                                    topic: value,
+                                    cause,
+                                  },
+                                );
+                                const snapshot = await refresh();
+                                if (view === "pending") {
+                                  const next = snapshot.mistakes.find(
+                                    (m) => !m.confirmed,
+                                  );
+                                  if (next) setSelectedId(next.id);
+                                  else showOverview();
+                                } else if (topic && topic !== value) {
+                                  setTopic(null);
+                                }
+                                if (practiceNow) {
+                                  try {
+                                    await openPractice(value, selected.id);
+                                  } catch {
+                                    throw new Error(
+                                      "归类已保存。练习未能打开，请从知识点概览继续。",
+                                    );
+                                  }
+                                } else
+                                  setNotice(
+                                    "已保存至「" + topics[value].label + "」。",
+                                  );
+                              })
+                            }
+                            onAnalyze={() =>
+                              action("AI 分析", async () => {
+                                try {
+                                  const analyzed = await api<Mistake>(
+                                    `/mistakes/${selected.id}/analyze`,
+                                    "POST",
+                                    {
+                                      consent: true,
+                                      revision: selected.revision,
+                                    },
+                                  );
+                                  setNotice(
+                                    analyzed.analysisSource === "local"
+                                      ? "本地验算发现数值不一致，请核对标出的步骤。"
+                                      : "请核对模型反馈，再决定是否归类。",
+                                  );
+                                } finally {
+                                  await refresh();
+                                }
+                              })
+                            }
+                          />
+                        </>
+                      ) : (
+                        <div className="detail-placeholder">
+                          <span>↖</span>
+                          <h3>选择一道错题</h3>
+                          <p>
+                            查看解题步骤和归因证据。
+                            <br />
+                            不急着给自己贴标签。
+                          </p>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
-              </section>
+                </section>
+              )}
               <footer>
-                <span>知返 · 小范围验证版</span>
-                <p>
-                  目前只覆盖一元一次方程的 4 个知识点、12 道复习题。不提供真实
-                  OCR，不把本地演示数据当作业务提升。
-                </p>
-                <span>
-                  自动归纳覆盖率（仅自行录入）{" "}
-                  {percentage(data.metrics.aiCoverage)} ·{" "}
-                  {data.metrics.aiAnalyzed} /{" "}
-                  {data.metrics.total - data.metrics.sampleCount}
-                </span>
+                <details>
+                  <summary>数据与使用说明</summary>
+                  <p>
+                    本机记录 {data.metrics.total} 道，含{" "}
+                    {data.metrics.sampleCount} 道演示题。复练比例{" "}
+                    {percentage(data.metrics.reviewRate)}（已练错题去重 /
+                    全部记录）。自动归纳覆盖率{" "}
+                    {percentage(data.metrics.aiCoverage)}
+                    ，仅统计自行录入。这些不是线上业务指标。
+                  </p>
+                  <p>
+                    仅支持一元一次方程的 4 个知识点、16
+                    道练习。按已确认错题数排序，至少 2
+                    道视为反复出错。复习间隔为建议，不代表已掌握。不支持图片识别。
+                  </p>
+                </details>
               </footer>
             </>
           )}
@@ -702,8 +802,22 @@ export default function App() {
             <h3 className="practice-question">{practice.question}</h3>
             {!practice.result ? (
               <form onSubmit={submitAnswer}>
+                {practice.checkpointPrompt && (
+                  <label>
+                    {practice.checkpointPrompt}
+                    <input
+                      name="checkpoint"
+                      aria-label="方框中的数"
+                      placeholder="只填方框中的数"
+                      autoComplete="off"
+                      required
+                      maxLength={40}
+                    />
+                    <span className="muted">方框和 x 都答对才算本题正确。</span>
+                  </label>
+                )}
                 <label>
-                  你的答案
+                  {practice.checkpointPrompt ? "再求 x 的值" : "你的答案"}
                   <input
                     autoComplete="off"
                     aria-label="你的答案"
@@ -748,25 +862,64 @@ export default function App() {
                 role="status"
               >
                 <h3>
-                  {practice.result.correct
-                    ? "这一步，做对了。"
-                    : "还差一步，一起核对。"}
+                  {practice.result.checkpoint
+                    ? practice.result.correct
+                      ? "常数项和 x 都对了！"
+                      : practice.result.checkpoint.correct
+                        ? "常数项对了，再核对后面的计算。"
+                        : practice.result.checkpoint.finalCorrect
+                          ? "x 答对了，再核对常数项。"
+                          : "先从常数项开始核对。"
+                    : practice.result.correct
+                      ? "这一步，做对了。"
+                      : "还差一步，一起核对。"}
                 </h3>
                 <p>
+                  {practice.result.checkpoint && (
+                    <>
+                      方框填了 {practice.result.checkpoint.submitted}，应填{" "}
+                      {practice.result.checkpoint.answer}。<br />
+                    </>
+                  )}
                   你填写：{practice.result.submitted}　标准答案：x ={" "}
                   {practice.result.answer}
                 </p>
                 <p>{practice.result.explanation}</p>
+                {currentTopic && (
+                  <div className="practice-progress">
+                    <strong>
+                      {topics[currentTopic.topic].label} · 已练{" "}
+                      {currentTopic.attempts} 次，答对 {currentTopic.correct} 次
+                    </strong>
+                    <Recent values={currentTopic.recent} />
+                  </div>
+                )}
                 <small>
                   建议下次复习：{dateLabel(practice.result.nextReviewAt)}
-                  。这是待验证的间隔规则，不是掌握度测量。
+                  。也可以提前练习。
                 </small>
-                <button
-                  className="button primary"
-                  onClick={() => setPractice(null)}
-                >
-                  回到知识点概览
-                </button>
+                <div className="button-row">
+                  <button
+                    className="button primary"
+                    onClick={() => {
+                      setPractice(null);
+                      showOverview();
+                    }}
+                  >
+                    回到知识点概览
+                  </button>
+                  <button
+                    className="button"
+                    disabled={!!busy}
+                    onClick={() => {
+                      const value = practice.topic;
+                      setPractice(null);
+                      startPractice(value);
+                    }}
+                  >
+                    再练一道
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -780,13 +933,19 @@ function MistakeDetail({
   item,
   busy,
   aiEnabled,
+  canPractice,
+  onPractice,
   onConfirm,
+  onRevise,
   onAnalyze,
 }: {
   item: Mistake;
   busy: boolean;
   aiEnabled: boolean;
-  onConfirm: (topic: Topic, cause: Cause) => void;
+  canPractice: boolean;
+  onPractice: (topic: Topic) => void;
+  onConfirm: (topic: Topic, cause: Cause, practiceNow: boolean) => void;
+  onRevise: (problem: string, work: string) => void;
   onAnalyze: () => void;
 }) {
   const [topic, setTopic] = useState<Topic | "">(
@@ -796,119 +955,259 @@ function MistakeDetail({
     item.cause || item.diagnosis?.cause || "uncertain",
   );
   const [consent, setConsent] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [adjust, setAdjust] = useState(false);
+  const fields = adjust || !(item.topic || item.diagnosis?.topic);
+  const evidence = item.diagnosis?.evidence.trim();
+  const rows = item.work.split(/\r?\n/);
+  const highlight = evidence
+    ? rows.findIndex((s) => s.trim() === evidence)
+    : -1;
+  if (editing)
+    return (
+      <form
+        className="entry-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const form = new FormData(event.currentTarget);
+          const problem = String(form.get("problem")).trim(),
+            work = String(form.get("work")).trim();
+          if (problem === item.problem && work === item.work)
+            return setEditing(false);
+          onRevise(problem, work);
+        }}
+      >
+        <h3>核对题目与步骤</h3>
+        {item.diagnosis?.question && (
+          <p className="question-hint">{item.diagnosis.question}</p>
+        )}
+        <label>
+          题目原文
+          <textarea
+            name="problem"
+            required
+            minLength={3}
+            maxLength={2000}
+            defaultValue={item.problem}
+          />
+        </label>
+        <label>
+          补充解题步骤
+          <textarea
+            name="work"
+            required
+            maxLength={2000}
+            defaultValue={item.work}
+          />
+        </label>
+        <p className="muted">修改后旧建议会清除，不会自动发送给模型。</p>
+        <label className="checkbox">
+          <input type="checkbox" required />
+          已核对符号和步骤，不含个人信息
+        </label>
+        <div className="button-row">
+          <button className="button primary" disabled={busy}>
+            保存修改
+          </button>
+          <button
+            className="text-button"
+            type="button"
+            disabled={busy}
+            onClick={() => setEditing(false)}
+          >
+            取消
+          </button>
+        </div>
+      </form>
+    );
   return (
     <>
       <div className="detail-heading">
-        <span className="eyebrow">先看证据，再做判断</span>
         <span className="tag">
-          {item.confirmed ? "已确认，可纠正" : "等待你确认"}
+          {item.source === "sample" ? "示例" : "我的错题"} ·{" "}
+          {item.confirmed ? "已归类" : "待确认"}
         </span>
+        {!item.confirmed && (
+          <button
+            className="text-button"
+            disabled={busy}
+            onClick={() => setEditing(true)}
+          >
+            编辑原题
+          </button>
+        )}
       </div>
       <h3>{item.problem}</h3>
-      <label>原始解题步骤</label>
-      <pre>{item.work}</pre>
-      {item.diagnosis ? (
+      <div className="step-title">
+        {item.source === "sample" ? "示例步骤" : "我的解题步骤"}
+        {highlight >= 0 && <span>建议核对第 {highlight + 1} 行</span>}
+      </div>
+      <pre className="work-lines">
+        {rows.map((line, i) => (
+          <span key={i} className={i === highlight ? "flagged" : ""}>
+            {line}
+            {i < rows.length - 1 ? "\n" : ""}
+          </span>
+        ))}
+      </pre>
+      {item.diagnosis && (
         <div className="diagnosis">
           <strong>
             {item.analysisSource === "model"
-              ? "AI 提出的假设"
-              : "教学样例的预设建议"}
+              ? "AI 分析建议"
+              : item.analysisSource === "local"
+                ? "本地验算提醒 · 尚未归因"
+                : "教学样例的预设建议"}
           </strong>
-          {item.diagnosis.evidence && (
-            <blockquote>“{item.diagnosis.evidence}”</blockquote>
-          )}
           <p>{item.diagnosis.explanation}</p>
+          {item.confirmed && item.analysisSource === "model" && (
+            <p>
+              新建议：
+              {item.diagnosis.topic
+                ? topics[item.diagnosis.topic].label +
+                  " · " +
+                  causes[item.diagnosis.cause]
+                : "暂不归因"}
+              。下方已保存的分类未改变，可点“修改分类”调整。
+            </p>
+          )}
           {item.diagnosis.question && (
-            <p className="question-hint">想一想：{item.diagnosis.question}</p>
+            <details>
+              <summary>想一想</summary>
+              <p>{item.diagnosis.question}</p>
+            </details>
           )}
-          {item.analysisMs !== null && (
-            <small>
-              本次端到端请求耗时 {(item.analysisMs / 1000).toFixed(2)}{" "}
-              秒，不是平均延迟。
-            </small>
-          )}
-        </div>
-      ) : (
-        <div className="diagnosis">
-          <strong>还没有 AI 归因</strong>
-          <p>
-            你可以先人工归类。没有模型密钥时，系统不会用固定句子伪装 AI 分析。
-          </p>
         </div>
       )}
       {item.analysisError && (
-        <p className="inline-error" role="alert">
+        <p role="alert" className="inline-error">
           {item.analysisError}
         </p>
       )}
-      <div className="classify-form">
-        <label>
-          确认知识点
-          <select
-            aria-label="确认知识点"
-            value={topic}
-            onChange={(event) => setTopic(event.target.value as Topic)}
-          >
-            <option value="">证据不足，先不归类</option>
-            {Object.entries(topics).map(([key, value]) => (
-              <option key={key} value={key}>
-                {value.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          这次错误更接近
-          <select
-            aria-label="这次错误更接近"
-            value={cause}
-            onChange={(event) => setCause(event.target.value as Cause)}
-          >
-            {Object.entries(causes).map(([key, label]) => (
-              <option key={key} value={key}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <p className="muted">
-          不确定错因时可以保留“证据不足”。没有知识点证据则先不确认，不为凑覆盖率强行分类。
-        </p>
-        <button
-          className="button primary"
-          disabled={busy || !topic}
-          onClick={() => topic && onConfirm(topic, cause)}
-        >
-          {item.confirmed ? "保存我的修改" : "确认归类"}
-        </button>
-      </div>
-      {!item.confirmed && (
+      {(!item.confirmed || item.source === "sample") && aiEnabled && (
         <details className="ai-details">
           <summary>使用真实模型分析</summary>
-          <p>
-            仅把这道题的题干和步骤发送至
-            DeepSeek；不要包含姓名、学校等个人信息。模型可能判断错误，结果仍需你确认。
-          </p>
+          <p>仅向 DeepSeek 发送本题和步骤，可能产生费用。请先去除个人信息。</p>
           <label className="checkbox">
             <input
               type="checkbox"
               checked={consent}
-              onChange={(event) => setConsent(event.target.checked)}
+              onChange={(e) => setConsent(e.target.checked)}
             />
             同意发送这道题的文本
           </label>
           <button
             className="button"
-            disabled={busy || !aiEnabled || !consent}
+            disabled={busy || !consent}
             onClick={onAnalyze}
           >
             请求 AI 归因
           </button>
-          {!aiEnabled && (
-            <p className="muted">未配置密钥。请参阅 README，配置后重启后端。</p>
-          )}
         </details>
       )}
+      <div className="classify-form">
+        {fields ? (
+          <>
+            <label>
+              练哪一步？
+              <select
+                aria-label="练哪一步"
+                value={topic}
+                onChange={(event) => setTopic(event.target.value as Topic | "")}
+              >
+                <option value="">选择知识点</option>
+                {Object.entries(topics).map(([key, value]) => (
+                  <option key={key} value={key}>
+                    {value.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              哪里出错了？（可选）
+              <select
+                aria-label="错误表现"
+                value={cause}
+                onChange={(event) => setCause(event.target.value as Cause)}
+              >
+                {Object.entries(causes).map(([key, label]) => (
+                  <option key={key} value={key}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {adjust && (
+              <button
+                className="text-button"
+                disabled={busy}
+                onClick={() => {
+                  setTopic(item.topic || item.diagnosis?.topic || "");
+                  setCause(item.cause || item.diagnosis?.cause || "uncertain");
+                  setAdjust(false);
+                }}
+              >
+                取消修改
+              </button>
+            )}
+          </>
+        ) : (
+          topic && (
+            <div className="classification">
+              <div>
+                <small>知识点</small>
+                <strong>{topics[topic].label}</strong>
+              </div>
+              <div>
+                <small>错误表现</small>
+                <strong>{causes[cause]}</strong>
+              </div>
+              <button
+                className="text-button"
+                disabled={busy}
+                onClick={() => setAdjust(true)}
+              >
+                修改分类
+              </button>
+            </div>
+          )
+        )}
+        <div className="button-row">
+          {item.confirmed && topic && !fields ? (
+            <button
+              className="button primary"
+              disabled={busy || !canPractice}
+              onClick={() => onPractice(topic)}
+            >
+              练一道同类题
+            </button>
+          ) : (
+            <>
+              {canPractice && (
+                <button
+                  className="button primary"
+                  disabled={busy || !topic}
+                  onClick={() => topic && onConfirm(topic, cause, true)}
+                >
+                  {item.confirmed ? "保存并练一道" : "确认并练一道"}
+                </button>
+              )}
+              <button
+                className={canPractice ? "text-button" : "button primary"}
+                disabled={busy || !topic}
+                onClick={() => topic && onConfirm(topic, cause, false)}
+              >
+                {item.confirmed ? "保存修改" : "只保存分类"}
+              </button>
+            </>
+          )}
+        </div>
+        {!canPractice && (
+          <p className="muted">
+            有一道题还没做完，请先在页面上方继续或退出练习。
+          </p>
+        )}
+      </div>
     </>
   );
 }

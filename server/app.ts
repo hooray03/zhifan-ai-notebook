@@ -5,10 +5,14 @@ import path from "node:path";
 import { z } from "zod";
 import type { Mistake, Practice, PracticeResult } from "../shared/domain.js";
 import { causeSchema, topicSchema } from "./validation.js";
-import { samples, exercises } from "./content.js";
+import { exercises } from "./content.js";
 import { Store } from "./store.js";
 import type { Analyzer } from "./ai.js";
 import { nextReview, sameAnswer } from "./math.js";
+import { selectReview } from "./recommend.js";
+import { protectFeedback } from "./arithmetic-check.js";
+import { historySamples } from "./demo.js";
+import { invalidLabels, invalidFormat } from "./ai.js";
 
 class ApiError extends Error {
   constructor(
@@ -31,7 +35,10 @@ const confirmSchema = z
   .object({ revision: revisionSchema, topic: topicSchema, cause: causeSchema })
   .strict();
 const answerSchema = z
-  .object({ answer: z.string().trim().min(1).max(40) })
+  .object({
+    answer: z.string().trim().min(1).max(40),
+    checkpoint: z.string().trim().min(1).max(40).optional(),
+  })
   .strict();
 
 export function createApp(
@@ -82,31 +89,61 @@ export function createApp(
     res.json(store.snapshot(analyzer.enabled)),
   );
   app.get("/api/samples", (_req, res) =>
-    res.json(samples.map(({ diagnosis: _diagnosis, ...sample }) => sample)),
+    res.json(
+      historySamples.map(({ diagnosis: _diagnosis, ...sample }) => sample),
+    ),
   );
   app.post(
     "/api/samples/import",
     route((_req, res) => {
+      const now = Date.now();
       store.transaction(() => {
+        if (store.db.prepare("DELETE FROM hidden_samples").run().changes)
+          store.event("samples_restored", "samples");
         const current = new Set(store.all().map((m) => m.sampleId));
-        for (const sample of samples) {
-          if (current.has(sample.id)) continue;
+        historySamples.forEach((sample, i) => {
+          if (current.has(sample.id)) return;
+          const { topic, cause } = sample.diagnosis;
           store.insert({
             id: randomUUID(),
-            problem: sample.problem,
-            work: sample.work,
             sampleId: sample.id,
             source: "sample",
+            problem: sample.problem,
+            work: sample.work,
             diagnosis: sample.diagnosis,
             analysisSource: "curated",
             analysisMs: null,
             analysisError: null,
-            topic: null,
-            cause: null,
-            confirmed: false,
+            topic,
+            cause: topic ? cause : null,
+            confirmed: !!topic,
             revision: 0,
-            createdAt: new Date().toISOString(),
+            createdAt: new Date(now - historySamples.length + i).toISOString(),
           });
+        });
+      });
+      res.json(store.snapshot(analyzer.enabled));
+    }),
+  );
+  app.delete(
+    "/api/samples",
+    route((req, res) => {
+      z.object({ confirm: z.literal(true) })
+        .strict()
+        .parse(req.body);
+      store.transaction(() => {
+        const samples = store
+          .all()
+          .filter((m) => m.source === "sample" && m.sampleId);
+        const active = store.active();
+        const activeId = active && store.practice(active.id)?.mistake_id;
+        if (samples.some((m) => m.id === activeId || running.has(m.id)))
+          throw new ApiError(409, "请先完成或退出示例练习，并等待分析结束。");
+        if (samples.length) {
+          store.db.exec(
+            "INSERT INTO hidden_samples SELECT id FROM visible_mistakes WHERE sample_id IS NOT NULL",
+          );
+          store.event("samples_hidden", "samples");
         }
       });
       res.json(store.snapshot(analyzer.enabled));
@@ -153,7 +190,8 @@ export function createApp(
       const item = get(req.params.id);
       if (item.revision !== req.body.revision)
         throw new ApiError(409, "内容已更新，请刷新后分析。");
-      if (item.confirmed)
+      // A fresh suggestion never replaces the saved classification.
+      if (item.confirmed && item.source !== "sample")
         throw new ApiError(409, "已确认的归类不会被 AI 覆盖，请直接人工修改。");
       if (!analyzer.enabled)
         throw new ApiError(
@@ -175,24 +213,32 @@ export function createApp(
             409,
             "分析期间归类已被修改，本次结果未覆盖你的修改。",
           );
-        const updated = {
+        const updated = protectFeedback({
           ...current,
           diagnosis,
           analysisSource: "model" as const,
           analysisMs: Math.round(performance.now() - started),
           analysisError: null,
           revision: current.revision + 1,
-        };
+        });
         store.transaction(() => {
           store.save(updated);
-          store.event("analysis_succeeded", item.id);
+          store.event(
+            updated.analysisSource === "local"
+              ? "arithmetic_conflict"
+              : "analysis_succeeded",
+            item.id,
+          );
         });
         res.json(updated);
       } catch (error) {
         if (error instanceof ApiError) throw error;
         const allowed = [
+          "只有结果，不能据此判断错因。",
+          "暂不归因时不能给出确定的分类或证据。",
           "模型未提供可核对的步骤证据，请人工归类。",
-          "模型引用不在原始解答中。",
+          invalidLabels,
+          invalidFormat,
           "模型输出不完整，请重试或人工归类。",
           "模型服务限流，请稍后重试或人工归类。",
           "模型请求失败，请检查服务端配置或人工归类。",
@@ -217,6 +263,39 @@ export function createApp(
     }),
   );
   app.put(
+    "/api/mistakes/:id/text",
+    route((req, res) => {
+      const input = createSchema
+        .omit({ id: true })
+        .extend({ revision: revisionSchema })
+        .strict()
+        .parse(req.body);
+      const updated = store.transaction(() => {
+        const item = get(req.params.id);
+        if (item.revision !== input.revision)
+          throw new ApiError(409, "记录已更新，请刷新后再修改。");
+        if (item.confirmed)
+          throw new ApiError(409, "只能修改尚未确认归类的题目。");
+        if (item.work === input.work && item.problem === input.problem)
+          return item;
+        const next: Mistake = {
+          ...item,
+          problem: input.problem,
+          work: input.work,
+          revision: item.revision + 1,
+          diagnosis: null,
+          analysisError: null,
+          analysisSource: null,
+          analysisMs: null,
+        };
+        store.save(next);
+        store.event("text_revised", item.id);
+        return next;
+      });
+      res.json(updated);
+    }),
+  );
+  app.put(
     "/api/mistakes/:id/classification",
     route((req, res) => {
       const data = confirmSchema.parse(req.body);
@@ -231,6 +310,7 @@ export function createApp(
         topic: data.topic,
         cause: data.cause,
         confirmed: true,
+        analysisError: null,
         revision: item.revision + 1,
       };
       store.transaction(() => {
@@ -248,44 +328,76 @@ export function createApp(
   app.post(
     "/api/practices",
     route((req, res) => {
-      const { topic } = z
-        .object({ topic: topicSchema })
+      const { topic, mistakeId } = z
+        .object({ topic: topicSchema, mistakeId: z.string().uuid().optional() })
         .strict()
         .parse(req.body);
       const result = store.transaction(() => {
         const active = store.active();
         if (active) {
-          if (active.topic !== topic)
+          if (
+            active.topic !== topic ||
+            (mistakeId && store.practice(active.id)?.mistake_id !== mistakeId)
+          )
             throw new ApiError(409, "请先完成或退出当前复习，再切换知识点。");
           return active;
         }
         const related = store
           .all()
           .filter((m) => m.confirmed && m.topic === topic);
-        if (!related.length)
+        if (
+          !related.length ||
+          (mistakeId && !related.some((m) => m.id === mistakeId))
+        )
           throw new ApiError(409, "请先确认这个知识点下的一道错题。");
         const counts = store.db
           .prepare(
-            "SELECT mistake_id, COUNT(*) AS n FROM practices WHERE result IS NOT NULL GROUP BY mistake_id",
+            "SELECT mistake_id, COUNT(*) AS n FROM visible_practices WHERE result IS NOT NULL GROUP BY mistake_id",
           )
           .all() as unknown as { mistake_id: string; n: number }[];
         const count = new Map(counts.map((r) => [r.mistake_id, r.n]));
+        const frequency = new Map<string, number>();
+        for (const m of related) {
+          if (m.cause && m.cause !== "uncertain")
+            frequency.set(m.cause, (frequency.get(m.cause) ?? 0) + 1);
+        }
+        const occurrences = (m: Mistake) => frequency.get(m.cause ?? "") ?? 0;
         related.sort(
           (a, b) =>
+            Number(b.id === mistakeId) - Number(a.id === mistakeId) ||
+            Number(a.source === "sample") - Number(b.source === "sample") ||
             (count.get(a.id) ?? 0) - (count.get(b.id) ?? 0) ||
+            occurrences(b) - occurrences(a) ||
             a.createdAt.localeCompare(b.createdAt) ||
             a.id.localeCompare(b.id),
         );
-        const summary = store
-          .snapshot(analyzer.enabled)
-          .topics.find((t) => t.topic === topic)!;
+        const history = store.db
+          .prepare(
+            "SELECT exercise_id, result FROM visible_practices WHERE topic=? AND result IS NOT NULL ORDER BY seq DESC LIMIT 2",
+          )
+          .all(topic) as unknown as { exercise_id: string; result: string }[];
+        const last = history[0];
         const bank = exercises.filter((e) => e.topic === topic);
-        const exercise = bank[summary.attempts % bank.length];
+        const { exercise, reason, checkpoint } = selectReview(
+          bank,
+          last && {
+            id: last.exercise_id,
+            correct: (JSON.parse(last.result) as PracticeResult).correct,
+          },
+          related[0].cause ?? "uncertain",
+          history[1]?.exercise_id,
+        );
         const practice: Practice = {
           id: randomUUID(),
           topic,
           question: exercise.question,
-          reason: `你选择了这个知识点；这里有 ${related.length} 道已确认错题。${summary.lastCorrect === false ? "上次复习答错，本次换一道同知识点题。" : "优先关联复习次数较少的错题。"}本题来自固定校验题库，不是 AI 临时生成。`,
+          checkpointPrompt: checkpoint?.prompt,
+          reason:
+            (mistakeId
+              ? "针对刚选的错题。"
+              : occurrences(related[0]) > 1
+                ? `这个知识点的 ${related.length} 道错题中，${occurrences(related[0])} 道有相同错误表现。`
+                : "") + reason,
           createdAt: new Date().toISOString(),
           completed: false,
           result: null,
@@ -308,22 +420,44 @@ export function createApp(
   app.post(
     "/api/practices/:id/answer",
     route((req, res) => {
-      const { answer } = answerSchema.parse(req.body);
+      const { answer, checkpoint } = answerSchema.parse(req.body);
       const result = store.transaction(() => {
         const row = store.practice(req.params.id);
         if (!row) throw new ApiError(404, "未找到这次复习。");
         if (row.result) return store.practiceView(row);
         const exercise = exercises.find((e) => e.id === row.exercise_id)!;
-        const correct = sameAnswer(answer, exercise.answer);
-        if (correct === null)
+        const finalCorrect = sameAnswer(answer, exercise.answer);
+        if (finalCorrect === null)
           throw new ApiError(
             400,
             "请输入整数、小数或分数，例如 -2、1.5、3/2；不支持表达式。",
           );
+        // The stored prompt distinguishes new checks from older, unfinished sessions.
+        let check: PracticeResult["checkpoint"];
+        if (store.practiceView(row).checkpointPrompt) {
+          const expected = exercise.checkpoint?.answer;
+          if (
+            !expected ||
+            !checkpoint ||
+            checkpoint.normalize("NFKC").includes("=")
+          )
+            throw new ApiError(400, "请先填写方框中的数，不要写等式。");
+          const stepCorrect = sameAnswer(checkpoint, expected);
+          if (stepCorrect === null)
+            throw new ApiError(400, "方框中请填写整数、小数或分数。");
+          check = {
+            submitted: checkpoint,
+            answer: expected,
+            correct: stepCorrect,
+            finalCorrect,
+          };
+        }
+        const correct = finalCorrect && (check?.correct ?? true);
         const summary = store
           .snapshot(analyzer.enabled)
           .topics.find((t) => t.topic === row.topic)!;
         const result: PracticeResult = {
+          checkpoint: check,
           correct,
           answer: exercise.answer,
           explanation: exercise.explanation,
@@ -361,7 +495,7 @@ export function createApp(
     );
     const rows = store.db
       .prepare(
-        "SELECT id FROM practices WHERE result IS NOT NULL ORDER BY rowid",
+        "SELECT id FROM visible_practices WHERE result IS NOT NULL ORDER BY seq",
       )
       .all() as unknown as { id: string }[];
     res.json({

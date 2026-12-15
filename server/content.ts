@@ -67,11 +67,11 @@ export const samples: Sample[] = [
     id: "balance-a",
     title: "只给一边做除法",
     problem: "解方程：5x = 20。",
-    work: "x = 20",
+    work: "只要左边除以 5，右边不用变。\nx = 20",
     diagnosis: {
       topic: "balance",
       cause: "concept",
-      evidence: "x = 20",
+      evidence: "只要左边除以 5，右边不用变。",
       explanation:
         "左边除以 5 后，右边也要除以 5。这是等式性质的一个待确认线索，并非对学生能力的定论。",
       question: "把结果代回 5x=20，两边相等吗？",
@@ -94,6 +94,7 @@ export const samples: Sample[] = [
 ];
 
 export interface Exercise {
+  checkpoint?: { prompt: string; answer: string };
   id: string;
   topic: Topic;
   question: string;
@@ -184,5 +185,35 @@ export const exercises: Exercise[] = [
     question: "解方程：(x + 1)/2 = 3。",
     answer: "5",
     explanation: "两边乘 2，得 x + 1 = 6，所以 x = 5。分子整体保留。",
+  },
+  {
+    id: "b4",
+    topic: "balance",
+    question: "解方程：7x = 42。先写出等号两边同时除以 7 的一步。",
+    answer: "6",
+    explanation: "7x ÷ 7 = 42 ÷ 7，因此 x = 6。不要只除左边。",
+  },
+  {
+    id: "t4",
+    topic: "transposition",
+    question: "解方程：5x - 6 = 9。先在等号两边同时加 6。",
+    answer: "3",
+    explanation: "5x - 6 + 6 = 9 + 6，得到 5x = 15，所以 x = 3。",
+  },
+  {
+    id: "d4",
+    checkpoint: { prompt: "去括号后：4x + □ = 20", answer: "12" },
+    topic: "distribution",
+    question: "解方程：4(x + 3) = 20。先写出 4 和括号内两项分别相乘的结果。",
+    answer: "2",
+    explanation: "4x + 12 = 20，4x = 8，所以 x = 2。",
+  },
+  {
+    id: "f4",
+    checkpoint: { prompt: "去分母后：x + □ = 35", answer: "15" },
+    topic: "denominator",
+    question: "解方程：x/5 + 3 = 7。先把等式两边的每一项都乘 5。",
+    answer: "20",
+    explanation: "x + 15 = 35，得到 x = 20。常数项 3 也要乘 5。",
   },
 ];

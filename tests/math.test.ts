@@ -7,6 +7,8 @@ test("numeric checker accepts equivalent rationals without eval", () => {
   for (const answer of ["1.5", "3/2", "6/4", "x=1.5", "ｘ＝１.５", "-3/-2"])
     assert.equal(sameAnswer(answer, "3/2"), true, answer);
   assert.equal(sameAnswer("-1.5", "3/2"), false);
+  assert.equal(sameAnswer(" x = 3 / 2 ", "1.5"), true);
+  assert.equal(sameAnswer("1 2", "12"), null);
   assert.equal(sameAnswer("0", "0/5"), true);
   assert.equal(sameAnswer("1.50000001", "3/2"), false);
 });
@@ -44,7 +46,7 @@ test("review intervals are explicit rules, not mastery scores", () => {
     "2026-01-08T00:00:00.000Z",
   );
 });
-test("all 12 fixed exercise answers satisfy independently expressed equations", () => {
+test("all fixed exercise answers satisfy independently expressed equations", () => {
   const equations: Record<string, (x: number) => number> = {
     b1: (x) => 6 * x - 24,
     b2: (x) => -3 * x - 15,
@@ -58,8 +60,15 @@ test("all 12 fixed exercise answers satisfy independently expressed equations", 
     f1: (x) => x / 3 + 2 - 5,
     f2: (x) => x / 4 - 1 - 2,
     f3: (x) => (x + 1) / 2 - 3,
+    b4: (x) => 7 * x - 42,
+    t4: (x) => 5 * x - 6 - 9,
+    d4: (x) => 4 * (x + 3) - 20,
+    f4: (x) => x / 5 + 3 - 7,
   };
-  assert.equal(exercises.length, 12);
+  assert.deepEqual(
+    exercises.map((e) => e.id).sort(),
+    Object.keys(equations).sort(),
+  );
   for (const e of exercises) {
     const r = rational(e.answer)!;
     assert.equal(equations[e.id](Number(r[0]) / Number(r[1])), 0, e.id);

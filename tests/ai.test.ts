@@ -2,6 +2,44 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createAnalyzer, parseDiagnosis, SYSTEM_PROMPT } from "../server/ai.js";
 import { samples } from "../server/content.js";
+import { causeSchema, topicSchema } from "../server/validation.js";
+import dev from "../eval/dev.json";
+
+test("prompt exposes separate schema enums and does not copy development cases", () => {
+  for (const schema of [topicSchema, causeSchema])
+    assert.ok(SYSTEM_PROMPT.includes(JSON.stringify(schema.options)));
+  for (const row of dev) assert.ok(!SYSTEM_PROMPT.includes(row.problem));
+});
+
+test("development fixtures: a final line can be evidence only with preceding work", () => {
+  for (const row of dev.filter((r) =>
+    ["D06", "D09", "D11", "D13"].includes(r.id),
+  )) {
+    const draft = {
+      ...samples[0].diagnosis,
+      topic: row.expectedTopic,
+      cause: row.expectedCause,
+      evidence: row.expectedEvidence,
+    };
+    assert.equal(
+      parseDiagnosis(JSON.stringify(draft), row.work).cause,
+      "arithmetic",
+    );
+    assert.throws(
+      () =>
+        parseDiagnosis(
+          JSON.stringify({ ...draft, evidence: draft.evidence.slice(1) }),
+          row.work,
+        ),
+      /步骤证据/,
+    );
+    if (row.id === "D11" || row.id === "D13")
+      assert.throws(
+        () => parseDiagnosis(JSON.stringify(draft), draft.evidence),
+        /只有结果/,
+      );
+  }
+});
 
 test("schema and verbatim evidence guard model output", () => {
   const sample = samples[0];

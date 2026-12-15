@@ -18,7 +18,7 @@ export const diagnosisSchema: z.ZodType<Diagnosis> = z
     topic: topicSchema.nullable(),
     cause: causeSchema,
     evidence: z.string().max(400),
-    explanation: z.string().min(1).max(600),
-    question: z.string().max(200),
+    explanation: z.string().trim().min(1).max(600),
+    question: z.string().trim().min(1).max(200),
   })
   .strict();

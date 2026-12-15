@@ -2,8 +2,9 @@ export function rational(raw: string): [bigint, bigint] | null {
   const value = raw
     .normalize("NFKC")
     .replace(/−/g, "-")
-    .replace(/\s/g, "")
-    .replace(/^x=/i, "");
+    .trim()
+    .replace(/^x\s*=\s*/i, "")
+    .replace(/\s*\/\s*/g, "/");
   if (value.length > 40) return null;
   const decimal = (s: string): [bigint, bigint] | null => {
     if (!/^[+-]?\d{1,12}(\.\d{1,8})?$/.test(s)) return null;
